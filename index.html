@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spot Recorder</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font-family: system-ui, sans-serif; max-width: 30rem; margin: 0 auto; padding: 1rem; }
+  button, input, textarea { font: inherit; box-sizing: border-box; width: 100%; padding: .8rem; margin: .4rem 0; }
+  pre { white-space: pre-wrap; }
+  img { max-width: 100%; }
+</style>
+</head>
+<body>
+<h1>Spot Recorder</h1>
+
+<button id="rec">1. Record my location</button>
+<pre id="out"></pre>
+
+<label>2. Photo (optional)
+  <input id="photo" type="file" accept="image/*" capture="environment">
+</label>
+<img id="preview" alt="" hidden>
+
+<label>Recipient email <input id="to" type="email" autocapitalize="off"></label>
+<label>Note <textarea id="note" rows="2"></textarea></label>
+
+<button id="send" disabled>3. Share by email (with photo)</button>
+<button id="mail" disabled>Email without photo</button>
+<p id="msg"></p>
+
+<script>
+const $ = id => document.getElementById(id);
+let best = null, watch = null, timer = null;
+
+try { $('to').value = localStorage.getItem('to') || ''; } catch (e) {}
+$('to').onchange = () => { try { localStorage.setItem('to', $('to').value); } catch (e) {} };
+
+function report() {
+  const c = best.coords;
+  const lat = c.latitude.toFixed(6), lon = c.longitude.toFixed(6);
+  return `Latitude: ${lat}
+Longitude: ${lon}
+Accuracy: ±${Math.round(c.accuracy)} m
+Recorded: ${new Date(best.timestamp).toString()}
+Map: https://www.google.com/maps?q=${lat},${lon}
+Note: ${$('note').value}`;
+}
+
+function stop() {
+  navigator.geolocation.clearWatch(watch);
+  clearTimeout(timer);
+  $('rec').disabled = false;
+  $('send').disabled = $('mail').disabled = !best;
+  $('msg').textContent = best ? 'Location recorded.' : 'No GPS fix. Try again outdoors.';
+}
+
+$('rec').onclick = () => {
+  if (!navigator.geolocation) { $('msg').textContent = 'This browser has no location support.'; return; }
+  best = null;
+  $('out').textContent = '';
+  $('photo').value = ''; $('preview').hidden = true; $('note').value = '';
+  $('rec').disabled = $('send').disabled = $('mail').disabled = true;
+  $('msg').textContent = 'Getting GPS fix…';
+  timer = setTimeout(stop, 20000);
+  watch = navigator.geolocation.watchPosition(p => {
+    if (!best || p.coords.accuracy <= best.coords.accuracy) best = p;
+    $('out').textContent = report();
+    if (p.coords.accuracy <= 10) stop();
+  }, err => {
+    if (err.code === 1) { stop(); $('msg').textContent = 'Location permission was denied.'; }
+  }, { enableHighAccuracy: true, maximumAge: 0 });
+};
+
+$('photo').onchange = () => {
+  const f = $('photo').files[0];
+  $('preview').hidden = !f;
+  if (f) $('preview').src = URL.createObjectURL(f);
+};
+
+$('note').oninput = () => { if (best) $('out').textContent = report(); };
+
+$('send').onclick = async () => {
+  const data = { title: 'GPS location record', text: report() };
+  const f = $('photo').files[0];
+  if (f) data.files = [f];
+  if (!navigator.share || (f && !navigator.canShare?.(data))) {
+    $('msg').textContent = 'Sharing is not supported here. Use the email button and attach the photo yourself.';
+    return;
+  }
+  if ($('to').value) navigator.clipboard?.writeText($('to').value).catch(() => {});
+  $('msg').textContent = 'Pick your mail app. Paste the address if the To line is empty.';
+  try { await navigator.share(data); }
+  catch (e) { if (e.name !== 'AbortError') $('msg').textContent = 'Share failed: ' + e.message; }
+};
+
+$('mail').onclick = () => {
+  location.href = `mailto:${$('to').value}?subject=${encodeURIComponent('GPS location record')}&body=${encodeURIComponent(report())}`;
+};
+</script>
+</body>
+</html>
