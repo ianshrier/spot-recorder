@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spot Recorder</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font-family: system-ui, sans-serif; max-width: 30rem; margin: 0 auto; padding: 1rem; }
+  button, input:not([type=checkbox]), textarea { font: inherit; box-sizing: border-box; width: 100%; padding: .8rem; margin: .4rem 0; }
+  pre { white-space: pre-wrap; }
+  #list { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: .4rem; }
+  #list img { width: 100%; aspect-ratio: 1; object-fit: cover; }
+</style>
+</head>
+<body>
+<h1>Spot Recorder</h1>
+
+<button id="rec">1. Record my location</button>
+<pre id="out"></pre>
+
+<label>2. Add a photo (repeat for more)
+  <input id="photo" type="file" accept="image/*" capture="environment">
+</label>
+<div id="list"></div>
+<p>Tap a photo to remove it.</p>
+<label><input id="small" type="checkbox"> Small photos (smaller email)</label>
+
+<label>Note <textarea id="note" rows="2"></textarea></label>
+<label>Email address <input id="to" type="email" autocapitalize="off"></label>
+
+<p>3. Send with photos</p>
+<button class="go" id="shareMail" disabled>Share by email</button>
+<p>Or without photos</p>
+<button class="go" id="mail" disabled>Email without photos</button>
+<p id="msg"></p>
+
+<script>
+const $ = id => document.getElementById(id);
+const say = t => $('msg').textContent = t;
+let best = null, watch = null, timer = null;
+let photos = [];   // {full: File, small: File}
+
+for (const id of ['to']) {
+  try { $(id).value = localStorage.getItem(id) || ''; } catch (e) {}
+  $(id).onchange = () => { try { localStorage.setItem(id, $(id).value); } catch (e) {} };
+}
+
+function report() {
+  const c = best.coords;
+  const lat = c.latitude.toFixed(6), lon = c.longitude.toFixed(6);
+  return `Latitude: ${lat}
+Longitude: ${lon}
+Accuracy: ±${Math.round(c.accuracy)} m
+Recorded: ${new Date(best.timestamp).toString()}
+Map: https://www.google.com/maps?q=${lat},${lon}
+Note: ${$('note').value}`;
+}
+
+const enable = on => document.querySelectorAll('.go').forEach(b => b.disabled = !on);
+
+function stop() {
+  navigator.geolocation.clearWatch(watch);
+  clearTimeout(timer);
+  $('rec').disabled = false;
+  enable(!!best);
+  say(best ? 'Location recorded.' : 'No GPS fix. Try again outdoors.');
+}
+
+function showPhotos() {
+  $('list').replaceChildren(...photos.map((p, i) => {
+    const img = new Image();
+    img.src = URL.createObjectURL(p.small);
+    img.onload = () => URL.revokeObjectURL(img.src);
+    img.onclick = () => { photos.splice(i, 1); showPhotos(); };
+    return img;
+  }));
+}
+
+function resize(img, max, quality, name) {
+  const k = Math.min(1, max / Math.max(img.width, img.height));
+  const c = document.createElement('canvas');
+  c.width = Math.round(img.width * k);
+  c.height = Math.round(img.height * k);
+  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+  return new Promise((ok, no) => c.toBlob(
+    b => b ? ok(new File([b], name, { type: 'image/jpeg' })) : no(new Error('resize failed')),
+    'image/jpeg', quality));
+}
+
+$('photo').onchange = async () => {
+  const f = $('photo').files[0];
+  if (!f) return;
+  const img = new Image();
+  img.src = URL.createObjectURL(f);
+  try {
+    await img.decode();
+    const name = `spot-${Date.now()}.jpg`;
+    photos.push({ full: await resize(img, 2048, .85, name), small: await resize(img, 800, .6, name) });
+    showPhotos();
+  } catch (e) { say('Could not add that photo.'); }
+  URL.revokeObjectURL(img.src);
+  $('photo').value = '';
+};
+
+$('rec').onclick = () => {
+  if (!navigator.geolocation) { say('This browser has no location support.'); return; }
+  best = null;
+  photos = []; showPhotos();
+  $('out').textContent = ''; $('note').value = '';
+  $('rec').disabled = true; enable(false);
+  say('Getting GPS fix…');
+  timer = setTimeout(stop, 20000);
+  watch = navigator.geolocation.watchPosition(p => {
+    if (!best || p.coords.accuracy <= best.coords.accuracy) best = p;
+    $('out').textContent = report();
+    if (p.coords.accuracy <= 10) stop();
+  }, err => {
+    if (err.code === 1) { stop(); say('Location permission was denied.'); }
+  }, { enableHighAccuracy: true, maximumAge: 0 });
+};
+
+$('note').oninput = () => { if (best) $('out').textContent = report(); };
+
+async function share(recipient) {
+  const data = { title: 'GPS location record', text: report() };
+  if (photos.length) data.files = photos.map(p => $('small').checked ? p.small : p.full);
+  if (!navigator.share || (data.files && !navigator.canShare?.(data))) {
+    say('Sharing is not supported here. Send without photos and attach them yourself.');
+    return;
+  }
+  if (recipient) navigator.clipboard?.writeText(recipient).catch(() => {});
+  say('Pick your app. Paste the recipient if the To line is empty.');
+  try { await navigator.share(data); }
+  catch (e) { if (e.name !== 'AbortError') say('Share failed: ' + e.message); }
+}
+
+$('shareMail').onclick = () => share($('to').value);
+$('mail').onclick = () => {
+  location.href = `mailto:${$('to').value}?subject=${encodeURIComponent('GPS location record')}&body=${encodeURIComponent(report())}`;
+};
+</script>
+</body>
+</html>
