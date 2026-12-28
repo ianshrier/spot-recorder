@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trail Recorder</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font-family: system-ui, sans-serif; max-width: 30rem; margin: 0 auto; padding: 1rem; }
+  button, select, input, textarea { font: inherit; box-sizing: border-box; width: 100%; padding: .8rem; margin: .4rem 0; }
+  .row { display: flex; gap: .5rem; }
+  .on { background: #1769aa; color: #fff; border: 2px solid #1769aa; }
+  .big { display: block; text-align: center; font-size: 1.3rem; padding: 1.4rem; margin: .8rem 0; border: 2px solid #1769aa; border-radius: .6rem; cursor: pointer; }
+  .big.off { opacity: .4; }
+  pre { white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<h1>Trail Recorder</h1>
+
+<button id="rec">Record a location</button>
+<div class="row"><button class="type" data-t="ski">Ski</button><button class="type" data-t="snowshoe">Snowshoe</button></div>
+<label>Trail name <input id="name" type="text"></label>
+<label class="big" id="photoBtn">📷 Take a photo
+  <input id="photo" type="file" accept="image/*" capture="environment" hidden>
+</label>
+<label>Note for the latest point <textarea id="note" rows="2"></textarea></label>
+<pre id="out"></pre>
+
+<button id="share">Email with photos</button>
+<button id="mail">Email without photos</button>
+<p id="msg"></p>
+<button id="clear">Another trail</button>
+
+<script>
+const $ = id => document.getElementById(id);
+const say = t => $('msg').textContent = t;
+
+let route = { type: '', points: [] };   // point: {lat, lon, acc, time, note, photos: []}
+let busy = false, db = null;
+
+// Keep the route on the phone in case the page reloads
+const open = indexedDB.open('trails', 1);
+open.onupgradeneeded = () => open.result.createObjectStore('s');
+open.onsuccess = () => {
+  db = open.result;
+  const get = db.transaction('s').objectStore('s').get('route');
+  get.onsuccess = () => { if (get.result && !route.points.length) route = get.result; show(); };
+};
+function save() {
+  if (!db) return;
+  const tx = db.transaction('s', 'readwrite');
+  tx.objectStore('s').put(route, 'route');
+  tx.onabort = () => say('Could not save on this phone. Send the route soon.');
+}
+
+const pad = n => String(n).padStart(2, '0');
+const photoName = (i, j) => `${route.type || 'trail'}-P${pad(i + 1)}-photo${j + 1}.jpg`;
+
+function report() {
+  return `Trail name: ${route.name || 'not given'}\nTrail type: ${route.type || 'not chosen'}\n\n` + route.points.map((p, i) => [
+    `P${pad(i + 1)}: ${p.lat}, ${p.lon} (±${p.acc} m)`,
+    `Recorded: ${new Date(p.time).toLocaleString()}`,
+    `Map: https://www.google.com/maps?q=${p.lat},${p.lon}`,
+    p.photos.length ? `Photos: ${p.photos.map((_, j) => photoName(i, j)).join(', ')}` : 'Photos: none',
+    p.note ? `Note: ${p.note}` : ''
+  ].filter(Boolean).join('\n')).join('\n\n');
+}
+
+function show() {
+  const last = route.points.at(-1);
+  $('out').textContent = last ? report() : '';
+  $('note').value = last ? last.note : '';
+  $('photo').disabled = $('note').disabled = !last || busy;
+  $('photoBtn').classList.toggle('off', !last || busy);
+  $('name').value = route.name || '';
+  $('rec').disabled = busy;
+  $('share').disabled = $('mail').disabled = !last || !route.type || busy;
+  document.querySelectorAll('.type').forEach(b => b.classList.toggle('on', b.dataset.t === route.type));
+}
+
+document.querySelectorAll('.type').forEach(b => b.onclick = () => { route.type = b.dataset.t; save(); show(); });
+
+$('rec').onclick = () => {
+  if (!navigator.geolocation) { say('This browser has no location support.'); return; }
+  let best = null, watch, timer;
+  busy = true; show(); say('Getting GPS fix…');
+  const stop = error => {
+    navigator.geolocation.clearWatch(watch); clearTimeout(timer); busy = false;
+    if (best) {
+      const c = best.coords;
+      route.points.push({ lat: c.latitude.toFixed(6), lon: c.longitude.toFixed(6),
+        acc: Math.round(c.accuracy), time: best.timestamp, note: '', photos: [] });
+      save(); say(`Point P${pad(route.points.length)} recorded.` + (route.type ? '' : ' Choose Ski or Snowshoe.'));
+    } else say(error || 'No GPS fix. Try again in the open.');
+    show();
+  };
+  timer = setTimeout(() => stop(), 20000);
+  watch = navigator.geolocation.watchPosition(p => {
+    if (!best || p.coords.accuracy <= best.coords.accuracy) best = p;
+    if (p.coords.accuracy <= 10) stop();
+  }, e => { if (e.code === 1) stop('Location permission was denied.'); },
+  { enableHighAccuracy: true, maximumAge: 0 });
+};
+
+$('photo').onchange = async () => {
+  const f = $('photo').files[0], point = route.points.at(-1);
+  if (!f || !point) return;
+  const img = new Image();
+  img.src = URL.createObjectURL(f);
+  try {
+    await img.decode();
+    const k = Math.min(1, 1600 / Math.max(img.width, img.height));
+    const c = document.createElement('canvas');
+    c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+    const blob = await new Promise(ok => c.toBlob(ok, 'image/jpeg', .8));
+    if (!blob) throw new Error();
+    point.photos.push(blob);
+    save(); show(); say('Photo added.');
+  } catch (e) { say('Could not add that photo.'); }
+  URL.revokeObjectURL(img.src);
+  $('photo').value = '';
+};
+
+$('name').oninput = () => { route.name = $('name').value; save(); if (route.points.length) $('out').textContent = report(); };
+
+$('note').oninput = () => {
+  const p = route.points.at(-1);
+  if (p) { p.note = $('note').value; save(); $('out').textContent = report(); }
+};
+
+$('share').onclick = async () => {
+  const files = route.points.flatMap((p, i) =>
+    p.photos.map((b, j) => new File([b], photoName(i, j), { type: 'image/jpeg' })));
+  files.push(new File([report()], 'trail-points.txt', { type: 'text/plain' }));
+  const data = { title: 'Trails', text: report(), files };
+  if (!navigator.canShare?.(data)) { say('This browser cannot share these files. Try fewer photos.'); return; }
+  say('Choose your mail app, add the address, and check the subject says Trails.');
+  try { await navigator.share(data); }
+  catch (e) { if (e.name !== 'AbortError') say('Share failed: ' + e.message); }
+};
+
+$('mail').onclick = () => {
+  location.href = `mailto:?subject=Trails&body=${encodeURIComponent(report())}`;
+};
+
+$('clear').onclick = () => {
+  if (busy || !confirm('Erase this trail and its photos?')) return;
+  route = { type: '', points: [] }; save(); // clears the name too
+   show(); say('');
+};
+
+show();
+</script>
+</body>
+</html>
