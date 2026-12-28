@@ -10,6 +10,8 @@
   button, select, input, textarea { font: inherit; box-sizing: border-box; width: 100%; padding: .8rem; margin: .4rem 0; }
   .row { display: flex; gap: .5rem; }
   .on { background: #1769aa; color: #fff; border: 2px solid #1769aa; }
+  .big { display: block; text-align: center; font-size: 1.3rem; padding: 1.4rem; margin: .8rem 0; border: 2px solid #1769aa; border-radius: .6rem; cursor: pointer; }
+  .big.off { opacity: .4; }
   pre { white-space: pre-wrap; }
 </style>
 </head>
@@ -18,8 +20,9 @@
 
 <button id="rec">Record a location</button>
 <div class="row"><button class="type" data-t="ski">Ski</button><button class="type" data-t="snowshoe">Snowshoe</button></div>
-<label>Add a photo to the latest point
-  <input id="photo" type="file" accept="image/*" capture="environment">
+<label>Trail name <input id="name" type="text"></label>
+<label class="big" id="photoBtn">📷 Take a photo
+  <input id="photo" type="file" accept="image/*" capture="environment" hidden>
 </label>
 <label>Note for the latest point <textarea id="note" rows="2"></textarea></label>
 <pre id="out"></pre>
@@ -27,7 +30,7 @@
 <button id="share">Email with photos</button>
 <button id="mail">Email without photos</button>
 <p id="msg"></p>
-<button id="clear">Start a new route</button>
+<button id="clear">Another trail</button>
 
 <script>
 const $ = id => document.getElementById(id);
@@ -55,7 +58,7 @@ const pad = n => String(n).padStart(2, '0');
 const photoName = (i, j) => `${route.type || 'trail'}-P${pad(i + 1)}-photo${j + 1}.jpg`;
 
 function report() {
-  return `Trail type: ${route.type || 'not chosen'}\n\n` + route.points.map((p, i) => [
+  return `Trail name: ${route.name || 'not given'}\nTrail type: ${route.type || 'not chosen'}\n\n` + route.points.map((p, i) => [
     `P${pad(i + 1)}: ${p.lat}, ${p.lon} (±${p.acc} m)`,
     `Recorded: ${new Date(p.time).toLocaleString()}`,
     `Map: https://www.google.com/maps?q=${p.lat},${p.lon}`,
@@ -69,6 +72,8 @@ function show() {
   $('out').textContent = last ? report() : '';
   $('note').value = last ? last.note : '';
   $('photo').disabled = $('note').disabled = !last || busy;
+  $('photoBtn').classList.toggle('off', !last || busy);
+  $('name').value = route.name || '';
   $('rec').disabled = busy;
   $('share').disabled = $('mail').disabled = !last || !route.type || busy;
   document.querySelectorAll('.type').forEach(b => b.classList.toggle('on', b.dataset.t === route.type));
@@ -118,6 +123,8 @@ $('photo').onchange = async () => {
   $('photo').value = '';
 };
 
+$('name').oninput = () => { route.name = $('name').value; save(); if (route.points.length) $('out').textContent = report(); };
+
 $('note').oninput = () => {
   const p = route.points.at(-1);
   if (p) { p.note = $('note').value; save(); $('out').textContent = report(); }
@@ -139,8 +146,9 @@ $('mail').onclick = () => {
 };
 
 $('clear').onclick = () => {
-  if (busy || !confirm('Erase this route and its photos?')) return;
-  route = { type: '', points: [] }; save(); show(); say('');
+  if (busy || !confirm('Erase this trail and its photos?')) return;
+  route = { type: '', points: [] }; save(); // clears the name too
+   show(); say('');
 };
 
 show();
