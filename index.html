@@ -31,6 +31,7 @@
 <button id="mail">Email without photos</button>
 <p id="msg"></p>
 <button id="clear">Another trail</button>
+<button id="erase">Erase everything (after sending)</button>
 
 <script>
 const $ = id => document.getElementById(id);
@@ -45,7 +46,7 @@ open.onupgradeneeded = () => open.result.createObjectStore('s');
 open.onsuccess = () => {
   db = open.result;
   const get = db.transaction('s').objectStore('s').get('route');
-  get.onsuccess = () => { if (get.result && !route.points.length) route = get.result; show(); };
+  get.onsuccess = () => { if (get.result && !route.points.length) { route = get.result; fill(); } show(); };
 };
 function save() {
   if (!db) return;
@@ -54,32 +55,40 @@ function save() {
   tx.onabort = () => say('Could not save on this phone. Send the route soon.');
 }
 
+const trailNo = () => route.trail || 1;
+const current = () => route.points.filter(p => (p.trail || 1) === trailNo());
+// Points saved by the previous version take the trail's name and type
+const fill = () => route.points.forEach(p => { p.trail ||= 1; p.type ??= route.type; p.name ??= route.name || ''; });
 const pad = n => String(n).padStart(2, '0');
-const photoName = (i, j) => `${route.type || 'trail'}-P${pad(i + 1)}-photo${j + 1}.jpg`;
+const photoName = (i, j) => `${route.points[i].type || 'trail'}-P${pad(i + 1)}-photo${j + 1}.jpg`;
 
 function report() {
-  return `Trail name: ${route.name || 'not given'}\nTrail type: ${route.type || 'not chosen'}\n\n` + route.points.map((p, i) => [
-    `P${pad(i + 1)}: ${p.lat}, ${p.lon} (±${p.acc} m)`,
-    `Recorded: ${new Date(p.time).toLocaleString()}`,
-    `Map: https://www.google.com/maps?q=${p.lat},${p.lon}`,
-    p.photos.length ? `Photos: ${p.photos.map((_, j) => photoName(i, j)).join(', ')}` : 'Photos: none',
-    p.note ? `Note: ${p.note}` : ''
-  ].filter(Boolean).join('\n')).join('\n\n');
+  return route.points.map((p, i) => {
+    const head = i === 0 || p.trail !== route.points[i - 1].trail
+      ? `TRAIL: ${p.name || 'no name'} (${p.type || 'type not chosen'})\n\n` : '';
+    return head + [
+      `P${pad(i + 1)}: ${p.lat}, ${p.lon} (±${p.acc} m)`,
+      `Recorded: ${new Date(p.time).toLocaleString()}`,
+      `Map: https://www.google.com/maps?q=${p.lat},${p.lon}`,
+      p.photos.length ? `Photos: ${p.photos.map((_, j) => photoName(i, j)).join(', ')}` : 'Photos: none',
+      p.note ? `Note: ${p.note}` : ''
+    ].filter(Boolean).join('\n');
+  }).join('\n\n');
 }
 
 function show() {
-  const last = route.points.at(-1);
-  $('out').textContent = last ? report() : '';
+  const last = current().at(-1);
+  $('out').textContent = report();
   $('note').value = last ? last.note : '';
   $('photo').disabled = $('note').disabled = !last || busy;
   $('photoBtn').classList.toggle('off', !last || busy);
   $('name').value = route.name || '';
   $('rec').disabled = busy;
-  $('share').disabled = $('mail').disabled = !last || !route.type || busy;
+  $('share').disabled = $('mail').disabled = !route.points.length || route.points.some(p => !p.type) || busy;
   document.querySelectorAll('.type').forEach(b => b.classList.toggle('on', b.dataset.t === route.type));
 }
 
-document.querySelectorAll('.type').forEach(b => b.onclick = () => { route.type = b.dataset.t; save(); show(); });
+document.querySelectorAll('.type').forEach(b => b.onclick = () => { route.type = b.dataset.t; current().forEach(p => p.type = route.type); save(); show(); });
 
 $('rec').onclick = () => {
   if (!navigator.geolocation) { say('This browser has no location support.'); return; }
@@ -89,7 +98,7 @@ $('rec').onclick = () => {
     navigator.geolocation.clearWatch(watch); clearTimeout(timer); busy = false;
     if (best) {
       const c = best.coords;
-      route.points.push({ lat: c.latitude.toFixed(6), lon: c.longitude.toFixed(6),
+      route.points.push({ trail: trailNo(), type: route.type, name: route.name || '', lat: c.latitude.toFixed(6), lon: c.longitude.toFixed(6),
         acc: Math.round(c.accuracy), time: best.timestamp, note: '', photos: [] });
       save(); say(`Point P${pad(route.points.length)} recorded.` + (route.type ? '' : ' Choose Ski or Snowshoe.'));
     } else say(error || 'No GPS fix. Try again in the open.');
@@ -104,7 +113,7 @@ $('rec').onclick = () => {
 };
 
 $('photo').onchange = async () => {
-  const f = $('photo').files[0], point = route.points.at(-1);
+  const f = $('photo').files[0], point = current().at(-1);
   if (!f || !point) return;
   const img = new Image();
   img.src = URL.createObjectURL(f);
@@ -123,10 +132,10 @@ $('photo').onchange = async () => {
   $('photo').value = '';
 };
 
-$('name').oninput = () => { route.name = $('name').value; save(); if (route.points.length) $('out').textContent = report(); };
+$('name').oninput = () => { route.name = $('name').value; current().forEach(p => p.name = route.name); save(); if (route.points.length) $('out').textContent = report(); };
 
 $('note').oninput = () => {
-  const p = route.points.at(-1);
+  const p = current().at(-1);
   if (p) { p.note = $('note').value; save(); $('out').textContent = report(); }
 };
 
@@ -146,9 +155,16 @@ $('mail').onclick = () => {
 };
 
 $('clear').onclick = () => {
-  if (busy || !confirm('Erase this trail and its photos?')) return;
-  route = { type: '', points: [] }; save(); // clears the name too
-   show(); say('');
+  if (busy) return;
+  if (!current().length) { say('Record a location on this trail first.'); return; }
+  if (!route.type) { say('Choose Ski or Snowshoe for this trail first.'); return; }
+  route.trail = trailNo() + 1; route.type = ''; route.name = '';
+  save(); show(); say('New trail. Earlier trails are kept.');
+};
+
+$('erase').onclick = () => {
+  if (busy || !confirm('Erase all trails and photos?')) return;
+  route = { type: '', points: [] }; save(); show(); say('');
 };
 
 show();
